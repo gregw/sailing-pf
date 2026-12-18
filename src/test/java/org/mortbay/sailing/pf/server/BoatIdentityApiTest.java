@@ -283,6 +283,31 @@ class BoatIdentityApiTest
             rows.stream().map(r -> (String) r.get("id")).collect(java.util.stream.Collectors.toSet()));
     }
 
+    @Test
+    @SuppressWarnings("unchecked")
+    void boatListAndComparisonCandidatesGiveTheLastRaceDate() throws Exception
+    {
+        List<Map<String, Object>> rows = (List<Map<String, Object>>) json("/api/boats?q=7709&sort=lastRaced&dir=desc").get("items");
+        assertEquals(List.of("Kanreki", "Sail Exchange", "About Time"), rows.stream().map(r -> r.get("name")).toList());
+        assertEquals("2023-01-14", rows.get(0).get("lastRaced"));
+        assertEquals("2017-12-02", rows.get(2).get("lastRaced"));
+
+        List<Map<String, Object>> boats = (List<Map<String, Object>>) json("/api/comparison/candidates?boatQ=7709&allAvailable=true").get("boats");
+        Map<String, Object> sailExchange = boats.stream().filter(b -> "Sail Exchange".equals(b.get("name"))).findFirst().orElseThrow();
+        assertEquals("2020-02-01", sailExchange.get("lastRaced"));
+        assertTrue(sailExchange.containsKey("designName"));
+
+        // Linked, a former name's row has its own last race; the boat's row its current name's
+        ContentResponse merged = post("/api/boats/merge",
+            "{\"keepId\":\"7709-abouttime\",\"mergeIds\":[\"7709-kanreki\",\"7709-sailexchange\"],\"link\":true}");
+        assertEquals(200, merged.getStatus(), merged.getContentAsString());
+        rows = (List<Map<String, Object>>) json("/api/boats?q=7709").get("items");
+        Map<String, Object> former = rows.stream().filter(r -> "About Time".equals(r.get("name"))).findFirst().orElseThrow();
+        assertEquals("2017-12-02", former.get("lastRaced"));
+        Map<String, Object> current = rows.stream().filter(r -> "Kanreki".equals(r.get("name"))).findFirst().orElseThrow();
+        assertEquals("2023-01-14", current.get("lastRaced"));
+    }
+
     private void race(LocalDate date, int n, String boatId)
     {
         store.putRace(new Race("club-" + date + "-000" + n, "club", List.of("series"), date, n, null,

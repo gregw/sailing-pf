@@ -336,6 +336,7 @@ pre { background: #f5f5f5; padding: 1rem; overflow: auto; max-height: 400px; fon
 .selector-item { padding: 4px 8px; cursor: pointer; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .selector-item:hover { background: #f0f4ff; }
 .selector-item.focused { background: #e8f0fe; font-weight: bold; }
+.selector-detail { color: #888; font-size: 0.85em; font-weight: normal; }
 .selector-empty { padding: 4px 8px; color: #999; font-style: italic; }
 .all-available-label { display: flex; align-items: center; gap: 0.4rem; font-size: 0.9rem; }
 .comparison-options-row { display: flex; align-items: center; gap: 1.5rem; flex-wrap: wrap; margin-bottom: 0.75rem; }

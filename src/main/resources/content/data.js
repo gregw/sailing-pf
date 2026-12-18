@@ -215,6 +215,9 @@ const COLUMNS = {
                 label: 'Races for ' + (item.name || item.id)
             })
         },
+        { label: 'Last Raced', key: 'lastRaced', sortKey: 'lastRaced', anchor: 'col-boat-last-raced',
+          tip: 'Date of the last race this boat (or, on a former name\'s row, that name) finished.',
+          render: v => v ? esc(v) : '<span style="color:#bbb">—</span>' },
     ],
     designs: [
         { label: 'ID',     sortKey: 'id',           anchor: 'col-design-id',     tip: 'Unique design identifier (normalised class name).', cls: 'id-col',

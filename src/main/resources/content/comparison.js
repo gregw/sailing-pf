@@ -104,10 +104,17 @@ function renderBoatList() {
     }
     candidateBoats.forEach(b => {
         const label = b.sailNumber ? `${b.sailNumber} ${b.name}` : b.name;
+        // Design and last race date tell apart boats sharing a sail number and name.
+        const detail = [b.designName, b.lastRaced ? 'last raced ' + b.lastRaced : 'no races']
+            .filter(Boolean).join(' · ');
         const div = document.createElement('div');
         div.className = 'selector-item' + (b.id === focusedBoatId ? ' focused' : '');
         div.textContent = label;
-        div.title = b.id;
+        const extra = document.createElement('span');
+        extra.className = 'selector-detail';
+        extra.textContent = ' ' + detail;
+        div.appendChild(extra);
+        div.title = `${b.id}\n${detail}`;
         div.addEventListener('click', () => {
             focusedBoatId = b.id;
             renderBoatList();

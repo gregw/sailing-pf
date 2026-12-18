@@ -468,7 +468,7 @@ public class AdminApiServlet extends HttpServlet
      * <b>List</b> (sub is empty or "/"): supports pagination ({@code page}, {@code size}),
      * free-text search ({@code q} matches id or name), optional filters by {@code designId} or
      * {@code clubId}, and sort by {@code sailNumber}, {@code name}, {@code designId},
-     * {@code clubId}, {@code spinRef}, {@code pf}, {@code finishes}, or {@code profile}.
+     * {@code clubId}, {@code spinRef}, {@code pf}, {@code finishes}, {@code lastRaced} or {@code profile}.
      * The {@code dupeFilter} parameter restricts results to likely-duplicate boats. Values:
      * {@code sail} (boats sharing a sail number with ≥1 other boat — the legacy duplicate-sail
      * filter); {@code sailName} (boats matching another on sail # and normalised name but
@@ -529,12 +529,13 @@ public class AdminApiServlet extends HttpServlet
             // (the names it raced under before or alongside), which opens the boat. Not in the
             // duplicate views: they are the same boat.
             List<BoatListEntry> entries = new ArrayList<>();
-            boolean anyFormer = all.stream().anyMatch(b -> b.identities().size() > 1);
-            Map<String, IdentitySpan> spans = anyFormer ? identitySpans() : Map.of();
+            // Every row's span gives its last race date; a boat of several identities also
+            // counts each identity's finishes from it.
+            Map<String, IdentitySpan> spans = identitySpans();
             for (Boat b : all)
             {
                 if (lower == null || b.id().toLowerCase().contains(lower) || b.name().toLowerCase().contains(lower))
-                    entries.add(new BoatListEntry(b, null, b.identities().size() > 1 ? spans.get(b.id()) : null));
+                    entries.add(new BoatListEntry(b, null, spans.get(b.id())));
                 if (candidateIds == null)
                     for (String identityId : b.identities().keySet())
                         if (!identityId.equals(b.id()) && (lower == null
@@ -582,6 +583,7 @@ public class AdminApiServlet extends HttpServlet
                     case "name"       -> Comparator.comparing(BoatListEntry::name, Comparator.nullsFirst(String.CASE_INSENSITIVE_ORDER));
                     case "clubId"     -> Comparator.comparing(BoatListEntry::primaryClubId, Comparator.nullsFirst(String.CASE_INSENSITIVE_ORDER));
                     case "finishes"   -> Comparator.comparingInt(e -> e.finishes(cache.boatDerived().get(e.boat().id())));
+                    case "lastRaced"  -> Comparator.comparing(BoatListEntry::lastRaced, Comparator.nullsFirst(Comparator.naturalOrder()));
                     default           -> Comparator.comparing(BoatListEntry::boat, cmp);
                 };
                 entries.sort(asc ? ecmp : ecmp.reversed());
@@ -628,6 +630,8 @@ public class AdminApiServlet extends HttpServlet
                 row.put("pfNonSpin",   pf != null && pf.nonSpin()   != null ? factorMap(pf.nonSpin())   : null);
                 row.put("pfTwoHanded", pf != null && pf.twoHanded() != null ? factorMap(pf.twoHanded()) : null);
                 row.put("finishes", e.finishes(bd));
+                LocalDate lastRaced = e.lastRaced();
+                row.put("lastRaced", lastRaced != null ? lastRaced.toString() : null);
                 PerformanceProfile prof = cache.profilesByBoatId().get(b.id());
                 row.put("profile", prof != null ? prof.overallScore() : null);
                 row.put("excluded", store.isBoatExcluded(b.id()));
@@ -701,6 +705,12 @@ public class AdminApiServlet extends HttpServlet
             if (boat.identities().size() > 1)
                 return span == null ? 0 : span.races();
             return bd != null ? bd.raceIds().size() : 0;
+        }
+
+        /** The date of this row's identity's last race, or null if it has none. */
+        LocalDate lastRaced()
+        {
+            return span == null ? null : span.last();
         }
 
         /** When this identity was first used: its from date, else its first race. */
@@ -2769,6 +2779,19 @@ public class AdminApiServlet extends HttpServlet
      * similarly restricted to designs represented among those co-racers. Excluded boats and
      * designs are always omitted. Results are capped at 100 boats and 100 designs.
      */
+    /** The date of the boat's last race, under any identity, or null if it has none. */
+    private LocalDate lastRaced(BoatDerived bd)
+    {
+        LocalDate last = null;
+        for (String raceId : bd.raceIds())
+        {
+            Race race = store.races().get(raceId);
+            if (race != null && race.date() != null && (last == null || race.date().isAfter(last)))
+                last = race.date();
+        }
+        return last;
+    }
+
     private void handleComparisonCandidates(HttpServletRequest req, HttpServletResponse resp) throws IOException
     {
         String boatQ  = req.getParameter("boatQ");
@@ -2827,7 +2850,11 @@ public class AdminApiServlet extends HttpServlet
                 m.put("name",       bd.boat().name());
                 m.put("sailNumber", bd.boat().sailNumber());
                 m.put("designId",   bd.boat().designId());
+                Design design = bd.boat().designId() != null ? store.designs().get(bd.boat().designId()) : null;
+                m.put("designName", design != null ? design.canonicalName() : bd.boat().designId());
                 m.put("designFlags", designFlags(bd.boat().designId(), bd.boat().id()));
+                LocalDate lastRaced = lastRaced(bd);
+                m.put("lastRaced", lastRaced != null ? lastRaced.toString() : null);
                 return m;
             })
             .collect(Collectors.toList());
