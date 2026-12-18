@@ -113,6 +113,94 @@ class DataStoreTest {
         assertEquals(race, loaded);
     }
 
+    // --- One file per race ---
+
+    private static Race seriesRace(List<String> seriesIds, String source, java.time.Instant updated, String... boatIds)
+    {
+        return new Race("cyca.com.au-2026-09-26-0001", "cyca.com.au", seriesIds, LocalDate.of(2026, 9, 26), 1,
+            "Flinders Islet Race",
+            List.of(new Division("Overall", java.util.Arrays.stream(boatIds)
+                .map(b -> new Finisher(b, Duration.ofHours(10), false, null)).toList())),
+            source, updated, null);
+    }
+
+    private static List<Path> raceFiles(Path root) throws IOException
+    {
+        try (var s = Files.walk(root.resolve("races")))
+        {
+            return s.filter(p -> p.getFileName().toString().equals("cyca.com.au-2026-09-26-0001.json"))
+                .map(p -> root.resolve("races").relativize(p)).sorted().toList();
+        }
+    }
+
+    @Test
+    void raceMovedToAnotherSeriesFileLeavesNoStaleFile(@TempDir Path tempDir) throws IOException
+    {
+        DataStore store = new DataStore(tempDir);
+        store.start();
+        store.putRace(seriesRace(List.of("cyca.com.au/2026-coastal-pointscore"), "SailSys-1",
+            java.time.Instant.parse("2026-11-24T00:00:00Z"), "a", "b"));
+        store.save();
+        // Another importer's result for the race puts its own series first
+        store.putRace(seriesRace(List.of("cyca.com.au/blue-water-pointscore-2026", "cyca.com.au/2026-coastal-pointscore"),
+            "BWPS,SailSys-1", java.time.Instant.parse("2026-12-15T00:00:00Z"), "a", "b", "c"));
+        store.stop();
+
+        assertEquals(List.of(Path.of("cyca.com.au/blue-water-pointscore-2026/cyca.com.au-2026-09-26-0001.json")),
+            raceFiles(tempDir));
+        DataStore store2 = new DataStore(tempDir);
+        store2.start();
+        assertEquals(3, store2.races().get("cyca.com.au-2026-09-26-0001").divisions().getFirst().finishers().size());
+        store2.stop();
+    }
+
+    @Test
+    void raceInTwoFilesLoadsTheNewerAndSaveDeletesTheOther(@TempDir Path tempDir) throws IOException
+    {
+        // Two files of one race, as left by stores before races were kept to one file
+        Path other = tempDir.resolve("other");
+        DataStore writer = new DataStore(other);
+        writer.start();
+        writer.putRace(seriesRace(List.of("cyca.com.au/blue-water-pointscore-2026"), "BWPS",
+            java.time.Instant.parse("2026-12-15T00:00:00Z"), "a", "b", "c"));
+        writer.stop();
+        Path root = tempDir.resolve("root");
+        DataStore writer2 = new DataStore(root);
+        writer2.start();
+        writer2.putRace(seriesRace(List.of("cyca.com.au/2026-coastal-pointscore"), "SailSys-1",
+            java.time.Instant.parse("2026-11-24T00:00:00Z"), "a", "b"));
+        writer2.stop();
+        Path bwps = Path.of("cyca.com.au/blue-water-pointscore-2026/cyca.com.au-2026-09-26-0001.json");
+        Files.createDirectories(root.resolve("races").resolve(bwps).getParent());
+        Files.copy(other.resolve("races").resolve(bwps), root.resolve("races").resolve(bwps));
+        assertEquals(2, raceFiles(root).size());
+
+        DataStore store = new DataStore(root);
+        store.start();
+        Race race = store.races().get("cyca.com.au-2026-09-26-0001");
+        assertEquals("BWPS", race.source(), "the copy updated last");
+        assertEquals(3, race.divisions().getFirst().finishers().size());
+        store.stop();
+
+        assertEquals(List.of(Path.of("cyca.com.au/blue-water-pointscore-2026/cyca.com.au-2026-09-26-0001.json")),
+            raceFiles(root));
+    }
+
+    @Test
+    void newerRaceComparesLastUpdatedThenLoadTimeThenPath()
+    {
+        java.time.Instant t1 = java.time.Instant.parse("2026-11-24T00:00:00Z");
+        java.time.Instant t2 = java.time.Instant.parse("2026-12-15T00:00:00Z");
+        Race early = seriesRace(List.of(), "x", t1);
+        Race late = seriesRace(List.of(), "x", t2);
+        Path a = Path.of("a"), b = Path.of("b");
+        assertTrue(DataStore.newerRace(late, a, early, b));
+        assertFalse(DataStore.newerRace(early, b, late, a));
+        assertTrue(DataStore.newerRace(early.withLoadedAt(t2), a, early.withLoadedAt(t1), b));
+        assertTrue(DataStore.newerRace(early, b, early, a), "a tie goes by path, the same on every machine");
+        assertFalse(DataStore.newerRace(early, a, early, b));
+    }
+
     @Test
     void startupFoldsModifiedDesignIntoBaseDesignWithModifiedFlag(@TempDir Path tempDir) throws IOException
     {

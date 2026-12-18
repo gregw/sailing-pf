@@ -10,6 +10,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -99,6 +100,15 @@ public class DataStore
 
     // In-memory maps -- null before start()
     private Map<String, Race> races;
+    /**
+     * The file each race is stored in, by race ID. A race's file is named by its first series,
+     * so it moves when that changes; save() then deletes the old file, so that each race is in
+     * one file only. Two files of one race would load in whatever order the file system lists
+     * them, and the stale one could win.
+     */
+    private final Map<String, Path> raceFiles = new HashMap<>();
+    /** Files of a race also held in a newer file, found at load: deleted by the next save(). */
+    private final Set<Path> staleRaceFiles = new LinkedHashSet<>();
     private Map<String, Boat> boats;      // keyed by each boat's current identity ID
     private Map<String, String> identityIndex; // every identity ID -> the key of its boat in boats
     private Map<String, Design> designs;
@@ -3223,12 +3233,96 @@ public class DataStore
         boats.values().forEach(b -> write(boatsDir.resolve(b.id() + ".json"), b));
         designs.values().forEach(d -> write(designsDir.resolve(d.id() + ".json"), d));
         clubs.values().forEach(c -> write(clubsDir.resolve(IdGenerator.sanitizeIdForFilesystem(c.id()) + ".json"), c));
-        races.values().forEach(r -> write(raceFilePath(r), r));
+        saveRaces();
         if (makersDirty)
         {
             write(catalogueDir.resolve("makers.json"), makers);
             makersDirty = false;
         }
+    }
+
+    /**
+     * Writes the changed races, each to the file of its first series, and deletes the files
+     * of races that have moved to another file or been removed, and the stale duplicates found
+     * at load.
+     */
+    private void saveRaces()
+    {
+        Set<Path> current = new HashSet<>();
+        races.values().forEach(r -> current.add(raceFilePath(r)));
+        for (Path stale : staleRaceFiles)
+            if (!current.contains(stale))
+                deleteStaleRaceFile(stale);
+        staleRaceFiles.clear();
+
+        for (Race r : races.values())
+        {
+            Path path = raceFilePath(r);
+            write(path, r);
+            Path old = raceFiles.put(r.id(), path);
+            if (old != null && !old.equals(path) && !current.contains(old))
+                deleteStaleRaceFile(old);
+        }
+        for (var it = raceFiles.entrySet().iterator(); it.hasNext(); )
+        {
+            var e = it.next();
+            if (!races.containsKey(e.getKey()))
+            {
+                if (!current.contains(e.getValue()))
+                    deleteStaleRaceFile(e.getValue());
+                it.remove();
+            }
+        }
+    }
+
+    private void deleteStaleRaceFile(Path path)
+    {
+        try
+        {
+            if (Files.deleteIfExists(path))
+                LOG.info("Deleted stale race file {}", racesDir.relativize(path));
+        }
+        catch (IOException e)
+        {
+            LOG.warn("Could not delete stale race file {}: {}", path, e.getMessage());
+        }
+    }
+
+    /**
+     * Puts a race read from {@code path} into the race map. If another file already gave a
+     * race of the same ID, the one updated last is kept (by its lastUpdated, then the file's
+     * modification time, then its path, so every machine picks the same one) and the other
+     * file is deleted by the next save().
+     */
+    private void loadRace(Path path, Race race)
+    {
+        Race other = races.get(race.id());
+        Path otherPath = raceFiles.get(race.id());
+        if (other != null && otherPath != null)
+        {
+            boolean newer = newerRace(race, path, other, otherPath);
+            Path stale = newer ? otherPath : path;
+            LOG.warn("Race {} is in two files, {} and {}; keeping the one updated last, {}",
+                race.id(), racesDir.relativize(otherPath), racesDir.relativize(path),
+                racesDir.relativize(newer ? path : otherPath));
+            staleRaceFiles.add(stale);
+            if (!newer)
+                return;
+        }
+        races.put(race.id(), canonicalise(race));
+        raceFiles.put(race.id(), path);
+    }
+
+    /** True if race a (in file pa) was updated after race b (in file pb). */
+    static boolean newerRace(Race a, Path pa, Race b, Path pb)
+    {
+        Comparator<Instant> instants = Comparator.nullsFirst(Comparator.naturalOrder());
+        int c = instants.compare(a.lastUpdated(), b.lastUpdated());
+        if (c == 0)
+            c = instants.compare(a.loadedAt(), b.loadedAt());
+        if (c == 0)
+            c = pa.toString().compareTo(pb.toString());
+        return c > 0;
     }
 
     /**
@@ -3257,7 +3351,9 @@ public class DataStore
         loadDir(clubsDir, Club.class).forEach(c -> clubs.put(c.id(), c));
         seriesTypeIndex = null;
         races = new LinkedHashMap<>();
-        loadDirRecursive(racesDir, Race.class).forEach(r -> races.put(r.id(), canonicalise(r)));
+        raceFiles.clear();
+        staleRaceFiles.clear();
+        loadDirRecursive(racesDir, Race.class).forEach(e -> loadRace(e.getKey(), e.getValue()));
 
         migrateTopYachtIds();
         migrateTopYachtDivisionMerge();
@@ -3519,19 +3615,20 @@ public class DataStore
     /**
      * Like loadDir but walks all subdirectories recursively. Used for races.
      */
-    private <T> List<T> loadDirRecursive(Path dir, Class<T> type)
+    private <T> List<Map.Entry<Path, T>> loadDirRecursive(Path dir, Class<T> type)
     {
         if (!Files.exists(dir))
         {
             LOG.info("Loaded 0 {}(s) (directory absent)", type.getSimpleName());
             return Collections.emptyList();
         }
-        List<T> loaded;
+        List<Map.Entry<Path, T>> loaded;
         try (var stream = Files.walk(dir))
         {
             loaded = stream
                 .filter(Files::isRegularFile)
                 .filter(p -> p.toString().endsWith(".json"))
+                .sorted()
                 .map(p ->
                 {
                     try
@@ -3543,7 +3640,7 @@ public class DataStore
                             @SuppressWarnings("unchecked") T stamped = ((Loadable<T>)entity).withLoadedAt(modified);
                             entity = stamped;
                         }
-                        return entity;
+                        return Map.entry(p, entity);
                     }
                     catch (IOException e)
                     {
